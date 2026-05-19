@@ -119,10 +119,19 @@ def load_popular_books(
 def load_usage_books() -> pd.DataFrame:
     fpath = RAW_DIR / "usage_books_raw.csv"
     if not fpath.exists():
-        return pd.DataFrame(columns=["isbn13", "loanCnt_total"])
+        return pd.DataFrame(columns=["isbn13", "loanCnt_total", "author_freq", "publisher_freq"])
     df = pd.read_csv(fpath, dtype={"isbn13": "string"})
     df["loanCnt_total"] = pd.to_numeric(df["loanCnt_total"], errors="coerce").fillna(0)
-    return df[["isbn13", "loanCnt_total"]].copy()
+
+    # 저자 등장 횟수 계산 (인기 작가일수록 대출 많을 가능성 높음)
+    author_counts = df["authors"].value_counts()
+    df["author_freq"] = df["authors"].map(author_counts).fillna(1).astype(int)
+
+    # 출판사 등장 횟수 계산 (대형 출판사일수록 마케팅 잘 됨)
+    publisher_counts = df["publisher"].value_counts()
+    df["publisher_freq"] = df["publisher"].map(publisher_counts).fillna(1).astype(int)
+
+    return df[["isbn13", "loanCnt_total", "author_freq", "publisher_freq"]].copy()
 
 
 def load_loan_groups() -> pd.DataFrame:
@@ -723,6 +732,10 @@ def main(years: list[int] | None = None, window_size: int = 6) -> None:
         if col in df.columns:
             df[col] = df[col].fillna(0)
 
+    # 저자/출판사 빈도 결측치 처리 (매칭 안 된 경우 최소값 1로 채움)
+    df["author_freq"] = df["author_freq"].fillna(1).astype(int)
+    df["publisher_freq"] = df["publisher_freq"].fillna(1).astype(int)
+
     df["female_ratio"]      = df["female_ratio"].fillna(0.5)
     df["ht_rank_best_hist"] = df["ht_rank_best_hist"].fillna(float(RANK_FILL))
     df["book_age"]          = df["book_age"].fillna(df["book_age"].median())
@@ -775,9 +788,10 @@ def main(years: list[int] | None = None, window_size: int = 6) -> None:
         # 핫트렌드 구조
         + ["hot_trend_recency", "rank_gain_lag1",
            "hot_trend_count_hist", "rank_gain_max_hist", "ht_rank_best_hist"]
-        # 도서 메타
-        + ["bookname_length", "book_age", "kdc_class_enc", "kdc_class_mid_enc",
-           "publisher_pop_count", "loanCnt_total", "co_loan_count"]
+        # 도서 메타 (저자/출판사 빈도 추가)
++ ["bookname_length", "book_age", "kdc_class_enc", "kdc_class_mid_enc",
+   "publisher_pop_count", "loanCnt_total", "co_loan_count",
+   "author_freq", "publisher_freq"]
         # 시리즈
         + ["has_vol", "vol_num", "series_size",
            "prev_vol_loan_lag1", "series_total_loan_lag1"]
