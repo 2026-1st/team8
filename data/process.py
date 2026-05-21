@@ -132,10 +132,19 @@ def load_popular_books(
 def load_usage_books() -> pd.DataFrame:
     fpath = RAW_DIR / "usage_books_raw.csv"
     if not fpath.exists():
-        return pd.DataFrame(columns=["isbn13", "loanCnt_total"])
+        return pd.DataFrame(columns=["isbn13", "loanCnt_total", "author_freq", "publisher_freq"])
     df = pd.read_csv(fpath, dtype={"isbn13": "string"})
     df["loanCnt_total"] = pd.to_numeric(df["loanCnt_total"], errors="coerce").fillna(0)
-    return df[["isbn13", "loanCnt_total"]].copy()
+
+    # 저자 등장 횟수 계산 (인기 작가일수록 대출 많을 가능성 높음)
+    author_counts = df["authors"].value_counts()
+    df["author_freq"] = df["authors"].map(author_counts).fillna(1).astype(int)
+
+    # 출판사 등장 횟수 계산 (대형 출판사일수록 마케팅 잘 됨)
+    publisher_counts = df["publisher"].value_counts()
+    df["publisher_freq"] = df["publisher"].map(publisher_counts).fillna(1).astype(int)
+
+    return df[["isbn13", "loanCnt_total", "author_freq", "publisher_freq"]].copy()
 
 
 def load_loan_groups() -> pd.DataFrame:
@@ -153,6 +162,8 @@ def load_loan_groups() -> pd.DataFrame:
             "isbn13":         isbn,
             "main_age_group": main_age,
             "female_ratio":   round(female_cnt / total_cnt, 4) if total_cnt > 0 else 0.5,
+            "age_group_count":      grp["age"].nunique(),
+            "dominant_group_ratio": round(float(grp["loanCnt"].max()) / total_cnt, 4) if total_cnt > 0 else 0.0,
         })
     return pd.DataFrame(records)
 
@@ -735,6 +746,13 @@ def main(years: list[int] | None = None, window_size: int = 6) -> None:
     for col in fill_zero:
         if col in df.columns:
             df[col] = df[col].fillna(0)
+    # 저자/출판사 빈도 결측치 처리
+    df["author_freq"] = df["author_freq"].fillna(1).astype(int)
+    df["publisher_freq"] = df["publisher_freq"].fillna(1).astype(int)
+
+    # 인구통계 결측치 처리
+    df["age_group_count"] = df["age_group_count"].fillna(0).astype(int)
+    df["dominant_group_ratio"] = df["dominant_group_ratio"].fillna(0.0)
 
     df["female_ratio"]      = df["female_ratio"].fillna(0.5)
     df["ht_rank_best_hist"] = df["ht_rank_best_hist"].fillna(float(RANK_FILL))
@@ -788,14 +806,15 @@ def main(years: list[int] | None = None, window_size: int = 6) -> None:
         # 핫트렌드 구조
         + ["hot_trend_recency", "rank_gain_lag1",
            "hot_trend_count_hist", "rank_gain_max_hist", "ht_rank_best_hist"]
-        # 도서 메타
+        # 도서 메타 (저자/출판사 빈도 추가)
         + ["bookname_length", "book_age", "kdc_class_enc", "kdc_class_mid_enc",
-           "publisher_pop_count", "loanCnt_total", "co_loan_count"]
+            "publisher_pop_count", "loanCnt_total", "co_loan_count",
+            "author_freq", "publisher_freq"]
         # 시리즈
         + ["has_vol", "vol_num", "series_size",
            "prev_vol_loan_lag1", "series_total_loan_lag1"]
-        # 독자 인구통계
-        + ["female_ratio", "main_age_group_enc"]
+        # 인구통계 (연령대 수, 주요 이용자군 비율 추가)
+        + ["female_ratio", "main_age_group_enc", "age_group_count", "dominant_group_ratio"]
         # 순위 이력
         + ["ranking_trend", "ranking_mean"]
         # 시간
