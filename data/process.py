@@ -215,9 +215,32 @@ def build_hot_monthly(hot_df: pd.DataFrame) -> pd.DataFrame:
 def load_co_loan_books() -> pd.DataFrame:
     fpath = RAW_DIR / "co_loan_books_raw.csv"
     if not fpath.exists():
-        return pd.DataFrame(columns=["isbn13", "co_loan_count"])
+        return pd.DataFrame(columns=["isbn13", "co_loan_count", 
+                                     "co_loan_avg_pub_year",
+                                     "co_loan_same_publisher",
+                                     "co_loan_same_author"])
     df = pd.read_csv(fpath, dtype={"isbn13": "string"})
-    return df.groupby("isbn13").size().reset_index(name="co_loan_count")
+    
+    # usage_books에서 원본 도서의 출판사/저자 정보 가져오기
+    usage_path = RAW_DIR / "usage_books_raw.csv"
+    usage = pd.read_csv(usage_path, dtype={"isbn13": "string"})[["isbn13", "publisher", "authors"]]
+    
+    # 원본 도서의 출판사/저자와 조인
+    df = df.merge(usage.rename(columns={"publisher": "main_publisher",
+                                         "authors": "main_authors"}), 
+                  on="isbn13", how="left")
+    
+    grp = df.groupby("isbn13")
+    result = grp.size().reset_index(name="co_loan_count")
+    result["co_loan_avg_pub_year"] = grp["related_publication_year"].mean().values
+    result["co_loan_same_publisher"] = grp.apply(
+        lambda x: (x["related_publisher"] == x["main_publisher"]).sum()
+    ).values
+    result["co_loan_same_author"] = grp.apply(
+        lambda x: (x["related_authors"] == x["main_authors"]).sum()
+    ).values
+    
+    return result
 
 
 def load_loan_history_ranking() -> pd.DataFrame:
@@ -735,9 +758,10 @@ def main(years: list[int] | None = None, window_size: int = 6) -> None:
         .merge(loan_hist,                                  on="isbn13", how="left")
     )
 
-    # 8. 결측 처리
+    # 8.결측 처리
     fill_zero = [
         "loanCnt_total", "co_loan_count",
+        "co_loan_avg_pub_year", "co_loan_same_publisher", "co_loan_same_author",
         "ranking_trend", "ranking_mean",
         "hot_trend_recency", "rank_gain_lag1",
         "hot_trend_count_hist", "rank_gain_max_hist",
@@ -809,6 +833,7 @@ def main(years: list[int] | None = None, window_size: int = 6) -> None:
         # 도서 메타 (저자/출판사 빈도 추가)
         + ["bookname_length", "book_age", "kdc_class_enc", "kdc_class_mid_enc",
             "publisher_pop_count", "loanCnt_total", "co_loan_count",
+            "co_loan_avg_pub_year", "co_loan_same_publisher", "co_loan_same_author",
             "author_freq", "publisher_freq"]
         # 시리즈
         + ["has_vol", "vol_num", "series_size",
