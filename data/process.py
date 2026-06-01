@@ -521,6 +521,18 @@ def _trend_nlp_row(
     total_bw = sum(bw.values())
     return round(sum(overlap_scores) / total_bw, 6) if total_bw > 0 else 0.0
 
+def _trend_overlap_count(
+    isbn: str,
+    query_yyyymm: int,
+    isbn_kw_map: dict[str, dict[str, float]],
+    month_kw_map: dict[int, dict[str, float]],
+) -> int:
+    """도서 키워드와 월별 키워드 겹치는 수 (피처용, prev_yyyymm 기준)."""
+    bw = isbn_kw_map.get(isbn, {})
+    mw = month_kw_map.get(int(query_yyyymm), {})
+    if not bw or not mw:
+        return 0
+    return len(set(bw.keys()) & set(mw.keys()))
 
 # 시리즈 피처
 
@@ -729,6 +741,24 @@ def main(years: list[int] | None = None, window_size: int = 6) -> None:
     windows = compute_demand_score(windows, hot_monthly, isbn_kw_map, month_kw_map)
     print(f"[process] Split: {windows['split'].value_counts().to_dict()}")
 
+
+    # 3-1. 트렌드 NLP 피처 (prev_yyyymm 기준 — 누수 방지)
+    print("[process] Computing trend_nlp features (prev month) ...")
+    windows["keyword_trend_similarity"] = windows.apply(
+        lambda r: _trend_nlp_row(
+            r["isbn13"], prev_yyyymm(int(r["target_yyyymm"])), isbn_kw_map, month_kw_map
+        ),
+        axis=1,
+    )
+    windows["trend_keyword_overlap"] = windows.apply(
+        lambda r: _trend_overlap_count(
+            r["isbn13"], prev_yyyymm(int(r["target_yyyymm"])), isbn_kw_map, month_kw_map
+        ),
+        axis=1,
+    )
+
+
+
     # 4. 핫트렌드 구조 피처
     print("[process] Computing hot trend structural features ...")
     hot_feats = compute_hot_features(windows, hot_monthly)
@@ -842,6 +872,8 @@ def main(years: list[int] | None = None, window_size: int = 6) -> None:
         + ["female_ratio", "main_age_group_enc", "age_group_count", "dominant_group_ratio"]
         # 순위 이력
         + ["ranking_trend", "ranking_mean"]
+        # 트렌드 NLP 피처 (누수 방지 — prev_yyyymm 기준)
+        + ["keyword_trend_similarity", "trend_keyword_overlap"]
         # 시간
         + ["month_num", "season_enc", "is_vacation", "is_semester_start"]
         # aux_target_log1p : log1p(raw_loan_count) — 타겟 보조 실험용, 피처(X)로 사용 금지
