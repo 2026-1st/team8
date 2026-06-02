@@ -5,3 +5,6 @@ __pycache__/
 data/raw/
 data/api_manual_text.txt
 data/processed/
+data/processed.zip
+data/process.py.local_bak
+review_output/

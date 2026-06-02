@@ -347,24 +347,24 @@ def fetch_usage_analysis(isbn13: str) -> dict[str, list[dict]]:
         "reader_rec_books": [],
     }
 
-    book = response.get("book", {})
-
-    rows["books"].append(
-        {
-            "isbn13": isbn13,
-            "bookname": book.get("bookname"),
-            "authors": book.get("authors"),
-            "publisher": book.get("publisher"),
-            "publication_year": book.get("publication_year"),
-            "addition_symbol": book.get("addition_symbol"),
-            "vol": book.get("vol"),
-            "class_no": book.get("class_no"),
-            "class_nm": book.get("class_nm"),
-            "loanCnt_total": book.get("loanCnt"),
-            "description": book.get("description"),
-            "bookImageURL": book.get("bookImageURL"),
-        }
-    )
+    book = response.get("book", {}) or {}
+    if book.get("loanCnt") is not None:
+        rows["books"].append(
+            {
+                "isbn13": isbn13,
+                "bookname": book.get("bookname"),
+                "authors": book.get("authors"),
+                "publisher": book.get("publisher"),
+                "publication_year": book.get("publication_year"),
+                "addition_symbol": book.get("addition_symbol"),
+                "vol": book.get("vol"),
+                "class_no": book.get("class_no"),
+                "class_nm": book.get("class_nm"),
+                "loanCnt_total": book.get("loanCnt"),
+                "description": book.get("description"),
+                "bookImageURL": book.get("bookImageURL"),
+            }
+        )
 
     for item in normalize_list(response.get("loanHistory", [])):
         loan = item.get("loan", item)
@@ -461,11 +461,17 @@ def fetch_usage_analysis_many(isbn_list: list[str], usage_limit: int | None = 10
 
     existing = read_existing_csv(outputs["books"])
 
-    done_isbns = (
-        set(existing["isbn13"].dropna().astype(str))
-        if not existing.empty
-        else set()
-    )
+    if not existing.empty and "loanCnt_total" in existing.columns:
+        loan_cnt = pd.to_numeric(existing["loanCnt_total"], errors="coerce").fillna(0)
+        valid_existing = existing.loc[loan_cnt > 0].copy()
+        if len(valid_existing) != len(existing):
+            valid_existing.to_csv(outputs["books"], index=False, encoding="utf-8-sig")
+            print(f"[usage] 빈 상세 응답 정리: {len(existing)} -> {len(valid_existing)}")
+        done_isbns = set(valid_existing["isbn13"].dropna().astype(str))
+    elif not existing.empty:
+        done_isbns = set(existing["isbn13"].dropna().astype(str))
+    else:
+        done_isbns = set()
 
     target_isbns = [isbn for isbn in isbn_list if isbn not in done_isbns]
 

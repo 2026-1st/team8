@@ -136,11 +136,11 @@ def load_usage_books() -> pd.DataFrame:
     df = pd.read_csv(fpath, dtype={"isbn13": "string"})
     df["loanCnt_total"] = pd.to_numeric(df["loanCnt_total"], errors="coerce").fillna(0)
 
-    # 저자 등장 횟수 계산 (인기 작가일수록 대출 많을 가능성 높음)
+    df = df.sort_values("loanCnt_total").drop_duplicates("isbn13", keep="last")
+
     author_counts = df["authors"].value_counts()
     df["author_freq"] = df["authors"].map(author_counts).fillna(1).astype(int)
 
-    # 출판사 등장 횟수 계산 (대형 출판사일수록 마케팅 잘 됨)
     publisher_counts = df["publisher"].value_counts()
     df["publisher_freq"] = df["publisher"].map(publisher_counts).fillna(1).astype(int)
 
@@ -220,25 +220,24 @@ def load_co_loan_books() -> pd.DataFrame:
                                      "co_loan_same_publisher",
                                      "co_loan_same_author"])
     df = pd.read_csv(fpath, dtype={"isbn13": "string"})
-    
-    # usage_books에서 원본 도서의 출판사/저자 정보 가져오기
     usage_path = RAW_DIR / "usage_books_raw.csv"
     usage = pd.read_csv(usage_path, dtype={"isbn13": "string"})[["isbn13", "publisher", "authors"]]
-    
-    # 원본 도서의 출판사/저자와 조인
+
     df = df.merge(usage.rename(columns={"publisher": "main_publisher",
                                          "authors": "main_authors"}), 
                   on="isbn13", how="left")
-    
+
+    df["related_publication_year"] = pd.to_numeric(
+        df["related_publication_year"], errors="coerce"
+    )
+    df["same_publisher"] = df["related_publisher"].eq(df["main_publisher"]).astype(int)
+    df["same_author"] = df["related_authors"].eq(df["main_authors"]).astype(int)
+
     grp = df.groupby("isbn13")
     result = grp.size().reset_index(name="co_loan_count")
     result["co_loan_avg_pub_year"] = grp["related_publication_year"].mean().values
-    result["co_loan_same_publisher"] = grp.apply(
-        lambda x: (x["related_publisher"] == x["main_publisher"]).sum()
-    ).values
-    result["co_loan_same_author"] = grp.apply(
-        lambda x: (x["related_authors"] == x["main_authors"]).sum()
-    ).values
+    result["co_loan_same_publisher"] = grp["same_publisher"].sum().astype(int).values
+    result["co_loan_same_author"] = grp["same_author"].sum().astype(int).values
     
     return result
 
@@ -521,6 +520,17 @@ def _trend_nlp_row(
     total_bw = sum(bw.values())
     return round(sum(overlap_scores) / total_bw, 6) if total_bw > 0 else 0.0
 
+def _trend_overlap_count(
+    isbn: str,
+    query_yyyymm: int,
+    isbn_kw_map: dict[str, dict[str, float]],
+    month_kw_map: dict[int, dict[str, float]],
+) -> int:
+    bw = isbn_kw_map.get(isbn, {})
+    mw = month_kw_map.get(int(query_yyyymm), {})
+    if not bw or not mw:
+        return 0
+    return len(set(bw.keys()) & set(mw.keys()))
 
 # 시리즈 피처
 
@@ -729,6 +739,24 @@ def main(years: list[int] | None = None, window_size: int = 6) -> None:
     windows = compute_demand_score(windows, hot_monthly, isbn_kw_map, month_kw_map)
     print(f"[process] Split: {windows['split'].value_counts().to_dict()}")
 
+
+    # 트렌드 피처는 target 월 직전 키워드만 사용
+    print("[process] Computing trend_nlp features (prev month) ...")
+    windows["keyword_trend_similarity"] = windows.apply(
+        lambda r: _trend_nlp_row(
+            r["isbn13"], prev_yyyymm(int(r["target_yyyymm"])), isbn_kw_map, month_kw_map
+        ),
+        axis=1,
+    )
+    windows["trend_keyword_overlap"] = windows.apply(
+        lambda r: _trend_overlap_count(
+            r["isbn13"], prev_yyyymm(int(r["target_yyyymm"])), isbn_kw_map, month_kw_map
+        ),
+        axis=1,
+    )
+
+
+
     # 4. 핫트렌드 구조 피처
     print("[process] Computing hot trend structural features ...")
     hot_feats = compute_hot_features(windows, hot_monthly)
@@ -758,7 +786,7 @@ def main(years: list[int] | None = None, window_size: int = 6) -> None:
         .merge(loan_hist,                                  on="isbn13", how="left")
     )
 
-    # 8.결측 처리
+    # 8. 결측 처리
     fill_zero = [
         "loanCnt_total", "co_loan_count",
         "co_loan_avg_pub_year", "co_loan_same_publisher", "co_loan_same_author",
@@ -770,11 +798,9 @@ def main(years: list[int] | None = None, window_size: int = 6) -> None:
     for col in fill_zero:
         if col in df.columns:
             df[col] = df[col].fillna(0)
-    # 저자/출판사 빈도 결측치 처리
     df["author_freq"] = df["author_freq"].fillna(1).astype(int)
     df["publisher_freq"] = df["publisher_freq"].fillna(1).astype(int)
 
-    # 인구통계 결측치 처리
     df["age_group_count"] = df["age_group_count"].fillna(0).astype(int)
     df["dominant_group_ratio"] = df["dominant_group_ratio"].fillna(0.0)
 
@@ -830,7 +856,7 @@ def main(years: list[int] | None = None, window_size: int = 6) -> None:
         # 핫트렌드 구조
         + ["hot_trend_recency", "rank_gain_lag1",
            "hot_trend_count_hist", "rank_gain_max_hist", "ht_rank_best_hist"]
-        # 도서 메타 (저자/출판사 빈도 추가)
+        # 도서 메타
         + ["bookname_length", "book_age", "kdc_class_enc", "kdc_class_mid_enc",
             "publisher_pop_count", "loanCnt_total", "co_loan_count",
             "co_loan_avg_pub_year", "co_loan_same_publisher", "co_loan_same_author",
@@ -838,10 +864,12 @@ def main(years: list[int] | None = None, window_size: int = 6) -> None:
         # 시리즈
         + ["has_vol", "vol_num", "series_size",
            "prev_vol_loan_lag1", "series_total_loan_lag1"]
-        # 인구통계 (연령대 수, 주요 이용자군 비율 추가)
+        # 인구통계
         + ["female_ratio", "main_age_group_enc", "age_group_count", "dominant_group_ratio"]
         # 순위 이력
         + ["ranking_trend", "ranking_mean"]
+        # 트렌드 NLP
+        + ["keyword_trend_similarity", "trend_keyword_overlap"]
         # 시간
         + ["month_num", "season_enc", "is_vacation", "is_semester_start"]
         # aux_target_log1p : log1p(raw_loan_count) — 타겟 보조 실험용, 피처(X)로 사용 금지
